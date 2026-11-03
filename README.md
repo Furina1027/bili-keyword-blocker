@@ -4,8 +4,6 @@
 
 只有**本轮真的拉黑了人**才发 QQ 邮件；没拉黑、cookie 正常时完全静默。
 
-> 仓库名还叫 `quark-share-monitor`，是历史原因留下的。现在仓库里只有这一个任务。
-
 ---
 
 ## 它干什么
@@ -76,7 +74,7 @@ SMTP 发件人 / 收件人默认都是 `202046940@qq.com`，可用环境变量 `
 cron-job.org 上只有一个活跃 job：jobId `8467349`，每小时第 23 分 POST 到：
 
 ```
-https://api.github.com/repos/Furina1027/quark-share-monitor/actions/workflows/bili-block.yml/dispatches
+https://api.github.com/repos/Furina1027/bili-keyword-blocker/actions/workflows/bili-block.yml/dispatches
 ```
 
 请求头带 `Authorization: Bearer <GitHub token>`（fine-grained token，只需 `Actions: Read and write`、只勾本仓库），请求体是 `{"ref":"main"}`。
@@ -113,7 +111,7 @@ python bili_block.py -s       # 强制重新同步线上黑名单
 cookie 失效时脚本会发提醒邮件（24 小时冷却）。更新仓库 Secret：
 
 ```bash
-gh secret set BILI_COOKIE -R Furina1027/quark-share-monitor
+gh secret set BILI_COOKIE -R Furina1027/bili-keyword-blocker
 ```
 
 本机另有 `update_bili_cookie.py` / `update_bili_cookie.bat`（未上传仓库），可以读剪贴板、在线验证 cookie 并写入 Secret。
