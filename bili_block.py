@@ -102,13 +102,36 @@ SMTP_PORT = 465
 # 本次运行新拉黑的记录，跑完汇总发邮件
 BLOCKED_RECORDS = []
 
-FILTER_KEYWORD = '鸣潮'
+# 关键词规则表：每条规则命中就拉黑
+#   keyword  : 关键词
+#   fields   : 在哪些字段里找（title=标题，reason=推荐理由，tag=标签）
+#   exact    : False=子串包含；True=精确匹配（标签需"整条标签名"完全等于关键词）
+#
+# 鸣潮      保持原样：标题 / 推荐理由 / 标签 任一包含即命中
+# 不完全燃烧 只认标签，且标签名必须正好是"不完全燃烧"
+# 库洛      只认标签，且标签名必须正好是"库洛"
+FILTER_RULES = [
+    {'keyword': '鸣潮',      'fields': ('title', 'reason', 'tag'), 'exact': False},
+    {'keyword': '不完全燃烧', 'fields': ('tag',),                 'exact': True},
+    {'keyword': '库洛',      'fields': ('tag',),                 'exact': True},
+]
+
+# 命令行不传关键词时使用的词表（按 FILTER_RULES 顺序生成）
+FILTER_KEYWORDS = [r['keyword'] for r in FILTER_RULES]
 
 # 白名单：这些 UP 主永远不会被拉黑
 WHITELIST_MIDS = {23084818, 25876945, 433587902}
 
-# 请填入你的完整 Cookie (需包含 SESSDATA, bili_jct, DedeUserID)
+# Cookie 来源：云端用 GitHub Secret (BILI_COOKIE)；本地运行兜底读工具集统一文件 ..\cookie.txt
 COOKIE = os.environ.get('BILI_COOKIE', '').strip()
+if not COOKIE:
+    _TOOLSET_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path.insert(0, _TOOLSET_ROOT)
+    try:
+        from bili_cookie import read_cookie_file
+        COOKIE = read_cookie_file()
+    except ImportError:
+        pass
 
 
 class CookieInvalidError(Exception):
@@ -146,7 +169,7 @@ def save_blacklist(blacklist: dict):
 
 
 # ==================== 邮件通知 ====================
-def send_block_email(records: list, total_page: int):
+def send_block_email(records: list, total_page: int, keywords: list = None):
     """只在本次有新拉黑时发送；没拉黑就静默跳过"""
     if not records:
         print("📭 本次没有拉黑任何人，不发邮件。")
@@ -159,12 +182,18 @@ def send_block_email(records: list, total_page: int):
     for i, r in enumerate(records, 1):
         lines.append(f"{i}. {r['name'] or '(未知昵称)'}")
         lines.append(f"   mid: {r['mid']}")
+        if r.get('keyword'):
+            field = r.get('field') or ''
+            lines.append(f"   命中: {r['keyword']}" + (f"（{field}）" if field else ""))
+            if field == '标签' and r.get('hit_text'):
+                lines.append(f"   标签: {r['hit_text']}")
         lines.append(f"   视频: {r['title']}")
         if r.get('bvid'):
             lines.append(f"   链接: https://www.bilibili.com/video/{r['bvid']}")
         lines.append(f"   时间: {r['time']}")
         lines.append("")
-    lines.append(f"共扫描 {total_page} 页热门榜，关键词：{FILTER_KEYWORD}")
+    kws = keywords if keywords else FILTER_KEYWORDS
+    lines.append(f"共扫描 {total_page} 页热门榜，关键词：" + describe_rules(kws))
     body = "\n".join(lines)
 
     subject = f"B站热门拉黑 {len(records)} 位（{datetime.now():%m-%d %H:%M}）"
@@ -390,12 +419,66 @@ async def sync_online_blacklist(api: BiliAPI, blacklist: dict) -> dict:
     return blacklist
 
 
-async def process_page(api: BiliAPI, page: int, keyword: str, blacklist: dict,
+def build_rules(keywords: list = None) -> list:
+    """按关键词生成规则表：内置规则优先，未知关键词按「三处子串包含」兜底。"""
+    if not keywords:
+        return list(FILTER_RULES)
+    by_kw = {r['keyword']: r for r in FILTER_RULES}
+    rules = []
+    for kw in keywords:
+        rules.append(by_kw.get(kw) or
+                     {'keyword': kw, 'fields': ('title', 'reason', 'tag'), 'exact': False})
+    return rules
+
+
+def describe_rules(keywords: list = None) -> str:
+    """人类可读的规则摘要，用于日志和邮件页脚。"""
+    parts = []
+    for rule in build_rules(keywords):
+        fields = '/'.join({'title': '标题', 'reason': '推荐理由', 'tag': '标签'}[f]
+                          for f in rule['fields'])
+        mode = '精确' if rule.get('exact') else '包含'
+        parts.append(f"{rule['keyword']}[{fields}·{mode}]")
+    return '、'.join(parts)
+
+
+def find_match(rules: list, title: str, reason: str, tag_list: list):
+    """按规则表匹配，返回 (关键词, 命中字段中文名, 命中内容) 或 None。
+
+    规则按顺序生效；每条规则内部按 fields 的顺序（标题 → 推荐理由 → 标签）检查，
+    与旧版 `kw in title or kw in reason or kw in tags` 的短路顺序一致。
+    """
+    tags = list(tag_list or [])
+    for rule in rules:
+        kw = rule['keyword']
+        exact = rule.get('exact', False)
+        for field in rule['fields']:
+            if field == 'title':
+                if kw in title:
+                    return kw, '标题', title
+            elif field == 'reason':
+                if kw in reason:
+                    return kw, '推荐理由', reason
+            elif field == 'tag':
+                if exact:
+                    # 精确匹配：标签名必须与关键词完全相同
+                    if kw in tags:
+                        return kw, '标签', kw
+                else:
+                    hit_tag = next((t for t in tags if kw in t), None)
+                    if hit_tag:
+                        return kw, '标签', hit_tag
+    return None
+
+
+async def process_page(api: BiliAPI, page: int, keywords: list, blacklist: dict,
                        blocked_now: set) -> tuple:
     """处理一页热门视频：内存中筛选并直接拉黑，返回 (拉黑数量, 是否还有更多)"""
     videos, has_more = await api.get_popular(pn=page)
     if not videos:
         return 0, False
+
+    rules = build_rules(keywords)
 
     # 并发取标签（仅内存）
     async def fetch_tags(v):
@@ -408,13 +491,16 @@ async def process_page(api: BiliAPI, page: int, keyword: str, blacklist: dict,
     for v in videos:
         title = v.get('title', '')
         reason = v.get('rcmd_reason', {}).get('content', '')
-        tags = ', '.join(v.get('tags', []))
         mid = v.get('owner', {}).get('mid', 0)
 
-        if not (keyword in title or keyword in reason or keyword in tags):
+        # 按规则表匹配（不同关键词可以有不同字段/精度要求）
+        matched = find_match(rules, title, reason, v.get('tags', []))
+        if not matched:
             continue
+        hit_kw, hit_field, hit_text = matched
 
-        print(f"🎯 匹配: {title[:30]}... UP主: {mid}({v.get('owner', {}).get('name', '')})")
+        print(f"🎯 匹配[{hit_kw}@ {hit_field}]: {title[:30]}... "
+              f"UP主: {mid}({v.get('owner', {}).get('name', '')})")
 
         if mid in WHITELIST_MIDS:
             print(f"   ⚪ {mid} 在白名单，跳过")
@@ -426,7 +512,7 @@ async def process_page(api: BiliAPI, page: int, keyword: str, blacklist: dict,
         if await api.block_user(mid):
             blacklist[str(mid)] = {
                 "mid": mid,
-                "reason": f"关键词[{keyword}]匹配: {title[:50]}",
+                "reason": f"关键词[{hit_kw}]在{hit_field}匹配: {title[:50]}",
                 "time": datetime.now().strftime('%Y-%m-%d %H:%M:%S')
             }
             save_blacklist(blacklist)
@@ -434,6 +520,9 @@ async def process_page(api: BiliAPI, page: int, keyword: str, blacklist: dict,
             BLOCKED_RECORDS.append({
                 "mid": mid,
                 "name": v.get('owner', {}).get('name', ''),
+                "keyword": hit_kw,
+                "field": hit_field,
+                "hit_text": hit_text,
                 "title": title,
                 "bvid": v.get('bvid', ''),
                 "time": datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
@@ -447,12 +536,26 @@ async def process_page(api: BiliAPI, page: int, keyword: str, blacklist: dict,
 
 async def main():
     parser = argparse.ArgumentParser(description='B站热门视频关键词拉黑脚本')
-    parser.add_argument('keyword', nargs='?', default=FILTER_KEYWORD, help='过滤关键词')
+    parser.add_argument('keywords', nargs='*', default=None,
+                        help='过滤关键词（可传多个，空格或逗号分隔；不传则用脚本内置列表）')
     parser.add_argument('-s', '--sync', action='store_true',
                         help='强制重新从线上抓取黑名单更新本地记录')
     args = parser.parse_args()
 
-    print(f"🔍 关键词: {args.keyword}")
+    # 命令行关键词：支持 "a b c" 和 "a,b,c" 两种写法；不传就用 FILTER_KEYWORDS
+    keywords = []
+    for raw in (args.keywords or []):
+        for kw in raw.replace('，', ',').split(','):
+            kw = kw.strip()
+            if kw and kw not in keywords:
+                keywords.append(kw)
+    if not keywords:
+        keywords = list(FILTER_KEYWORDS)
+    if not keywords:
+        print("❌ 关键词列表为空")
+        return 1
+
+    print(f"🔍 关键词规则: {describe_rules(keywords)}")
     print(f"⚪ 白名单: {WHITELIST_MIDS}")
 
     if not COOKIE:
@@ -493,7 +596,7 @@ async def main():
 
         while has_more and page <= max_pages:
             print(f"\n📄 正在处理第 {page} 页...")
-            count, has_more = await process_page(api, page, args.keyword,
+            count, has_more = await process_page(api, page, keywords,
                                                  blacklist, blocked_now)
             blocked_total += count
             page += 1
@@ -502,7 +605,7 @@ async def main():
         print(f"\n✅ 运行完成！本次新拉黑 {blocked_total} 人，黑名单共 {len(blacklist)} 人")
 
         # 只在本次真的拉黑了人才发邮件
-        send_block_email(BLOCKED_RECORDS, page - 1)
+        send_block_email(BLOCKED_RECORDS, page - 1, keywords)
 
 
 if __name__ == '__main__':

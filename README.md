@@ -9,12 +9,20 @@
 ## 它干什么
 
 1. 每轮开始先同步线上黑名单（约 1200 人、20 秒左右），避免对已拉黑的人重复发请求
-2. 从热门榜第 1 页开始逐页扫描（最多 50 页），检查每条视频的标题、推荐理由、标签
-3. 命中关键词就拉黑对应 UP 主，并记录 `mid` / 昵称 / 命中原因
+2. 从热门榜第 1 页开始逐页扫描（最多 50 页），按每个关键词各自的规则检查标题 / 推荐理由 / 标签
+3. 命中关键词就拉黑对应 UP 主，并记录 `mid` / 昵称 / 命中关键词 / 命中字段
 4. 本轮有拉黑记录才发邮件；否则静默结束
 5. cookie 失效时发提醒邮件，同一个失效状态 24 小时内只提醒一次
 
-默认关键词是 **鸣潮**；白名单里的 UP 主永远不会被拉黑（见 [bili_block.py](bili_block.py) 里的 `FILTER_KEYWORD`、`WHITELIST_MIDS`）。
+每个关键词可以单独配置**在哪些字段里找**、**是子串包含还是精确匹配**，规则表在 [bili_block.py](bili_block.py) 的 `FILTER_RULES` 里（具体关键词不在此文档列出）：
+
+| 配置项 | 可选值 | 说明 |
+|---|---|---|
+| `fields` | `title` / `reason` / `tag` 的任意组合 | `title`=标题，`reason`=推荐理由，`tag`=标签 |
+| `exact` | `True` / `False` | `False`=子串包含；`True`=整条标签名须与关键词完全相同 |
+
+> 精确匹配用于避免误伤：关键词是某词的子串、但标签本身是另一个词时不会命中。
+> 白名单里的 UP 主永远不会被拉黑（`WHITELIST_MIDS`）。
 
 ---
 
@@ -93,9 +101,11 @@ export BILI_COOKIE="..."
 # 可选：不设就不发邮件，只打印结果
 export SMTP_AUTH_CODE="..."
 
-python bili_block.py          # 默认关键词：鸣潮
-python bili_block.py 关键词    # 临时换关键词
-python bili_block.py -s       # 强制重新同步线上黑名单
+python bili_block.py                    # 用脚本内置的规则表（FILTER_RULES）
+python bili_block.py 关键词              # 临时换关键词（未内置的词按「三处子串包含」处理）
+python bili_block.py 词A 词B              # 多个关键词，内置词沿用各自规则
+python bili_block.py 词A,词B -s          # 逗号写法，顺便强制重新同步线上黑名单
+python bili_block.py -s                 # 强制重新同步线上黑名单
 ```
 
 可选环境变量：
@@ -108,13 +118,25 @@ python bili_block.py -s       # 强制重新同步线上黑名单
 
 ### 更新 cookie
 
-cookie 失效时脚本会发提醒邮件（24 小时冷却）。更新仓库 Secret：
+cookie 失效时脚本会发提醒邮件（24 小时冷却）。
+
+**Cookie 架构（2026-11）**：全工具集唯一来源是 `E:\python\B站工具集\cookie.txt`，
+各项目脚本通过根目录的 `bili_cookie.py` 运行时读取（本脚本本地运行也兜底读它，
+云端仍用 GitHub Secret）。更新只动两个地方：
+
+```bash
+python update_bili_cookie.py                # 剪贴板 → 在线验证 → 预览 → 确认 → 更新 cookie.txt + 推送 Secret
+python update_bili_cookie.py --dry-run      # 只预览
+python update_bili_cookie.py --check        # 体检：cookie.txt 有效性 + 全盘残留硬编码扫描
+```
+
+只想更新本仓库 Secret 时（手动方式）：
 
 ```bash
 gh secret set BILI_COOKIE -R Furina1027/bili-keyword-blocker
 ```
 
-本机另有 `update_bili_cookie.py` / `update_bili_cookie.bat`（未上传仓库），可以读剪贴板、在线验证 cookie 并写入 Secret。
+> `b站评论/update_cookie.py` 已改为本工具的转发壳，旧命令依然可用。
 
 ---
 
