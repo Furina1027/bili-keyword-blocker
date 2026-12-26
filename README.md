@@ -56,6 +56,7 @@ GitHub 自带的 `schedule` 实测不太可靠（高负载时会直接丢弃排�
 .
 ├── .github/workflows/
 │   └── bili-block.yml       # B站：每小时第 23 分
+├── bili_auth.py             # 检查 / 自动续期 APP 登录态（每次扫描前运行）
 ├── bili_block.py            # 扫描热门榜 + 拉黑 + 发邮件
 ├── requirements.txt         # requests / aiohttp
 └── docs/                    # 本地运维文档（未上传仓库）
@@ -72,8 +73,14 @@ GitHub 自带的 `schedule` 实测不太可靠（高负载时会直接丢弃排�
 
 | Secret | 用途 |
 |---|---|
-| `BILI_COOKIE` | B站完整 cookie，必须含 `SESSDATA`、`bili_jct`、`DedeUserID` |
+| `BILI_ACCESS_KEY` | APP 端 `access_key`（自动续期初始凭据） |
+| `BILI_REFRESH_TOKEN` | APP 端 `refresh_token`（自动续期初始凭据） |
+| `BILI_COOKIE` | B站完整 Cookie，必须含 `SESSDATA`、`bili_jct`、`DedeUserID`（初始 Cookie / 兜底） |
 | `SMTP_AUTH_CODE` | QQ 邮箱 SMTP 授权码 |
+
+**自动续期**：每轮扫描前 `bili_auth.py` 先检查 `bili-state/auth.json` 里的 Cookie；有效就直接用，失效或距到期不足 3 天时用 `BILI_ACCESS_KEY` + `BILI_REFRESH_TOKEN` 调 APP 刷新接口，拿到的新 token 和新 Cookie 立刻写回 `auth.json`，随 `bili-state` 缓存跨轮保存，并通过 `GITHUB_ENV` 传给 `bili_block.py`。
+
+> 刷新会同时轮换 `access_key` 和 `refresh_token`，旧的立即失效，所以 Secrets 里的初始值只在首次运行 / 缓存丢失时用得上；之后以 Actions Cache 里的 `bili-state/auth.json` 为准。缓存丢失时需重新从 MuMu 客户端取一组 `access_key` / `refresh_token` / Cookie 并更新这三个 Secrets。
 
 SMTP 发件人 / 收件人默认都是 `202046940@qq.com`，可用环境变量 `SMTP_SENDER` / `SMTP_RECEIVER` 覆盖。
 
@@ -118,11 +125,19 @@ python bili_block.py -s                 # 强制重新同步线上黑名单
 
 ### 更新 cookie
 
-cookie 失效时脚本会发提醒邮件（24 小时冷却）。
+云端已由 `bili_auth.py` 自动续期，正常情况下不用再手动更新 `BILI_COOKIE`；只有首次部署、缓存丢失或 Cookie 刷新失败时，才需要重新从 MuMu 客户端取一组凭据并设置：
+
+```bash
+gh secret set BILI_ACCESS_KEY -R Furina1027/bili-keyword-blocker
+gh secret set BILI_REFRESH_TOKEN -R Furina1027/bili-keyword-blocker
+gh secret set BILI_COOKIE -R Furina1027/bili-keyword-blocker
+```
+
+本地工具集仍用 `E:\python\B站工具集\cookie.txt`（云端自动续期不会同步回本地文件）：
 
 **Cookie 架构（2026-11）**：全工具集唯一来源是 `E:\python\B站工具集\cookie.txt`，
 各项目脚本通过根目录的 `bili_cookie.py` 运行时读取（本脚本本地运行也兜底读它，
-云端仍用 GitHub Secret）。更新只动两个地方：
+云端用 Secrets / Actions Cache）。更新只动两个地方：
 
 ```bash
 python update_bili_cookie.py                # 剪贴板 → 在线验证 → 预览 → 确认 → 更新 cookie.txt + 推送 Secret
@@ -130,11 +145,7 @@ python update_bili_cookie.py --dry-run      # 只预览
 python update_bili_cookie.py --check        # 体检：cookie.txt 有效性 + 全盘残留硬编码扫描
 ```
 
-只想更新本仓库 Secret 时（手动方式）：
-
-```bash
-gh secret set BILI_COOKIE -R Furina1027/bili-keyword-blocker
-```
+cookie 失效时脚本仍会发提醒邮件（24 小时冷却）。
 
 > `b站评论/update_cookie.py` 已改为本工具的转发壳，旧命令依然可用。
 

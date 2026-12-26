@@ -41,7 +41,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: bili-state
-          key: bili-state-${{ github.run_id }}
+          key: bili-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             bili-state-
 
@@ -53,9 +53,16 @@ jobs:
       - name: 安装依赖
         run: pip install aiohttp requests
 
+      - name: 检查/自动续期 B站登录态
+        env:
+          BILI_ACCESS_KEY: ${{ secrets.BILI_ACCESS_KEY }}
+          BILI_REFRESH_TOKEN: ${{ secrets.BILI_REFRESH_TOKEN }}
+          BILI_COOKIE: ${{ secrets.BILI_COOKIE }}
+          BILI_STATE_DIR: ${{ github.workspace }}/bili-state
+        run: python bili_auth.py
+
       - name: 扫描热门榜并拉黑
         env:
-          BILI_COOKIE: ${{ secrets.BILI_COOKIE }}
           SMTP_AUTH_CODE: ${{ secrets.SMTP_AUTH_CODE }}
           BILI_STATE_DIR: ${{ github.workspace }}/bili-state
         run: |
@@ -68,7 +75,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: bili-state
-          key: bili-state-${{ github.run_id }}
+          key: bili-state-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: 上传本次日志
         if: always()
